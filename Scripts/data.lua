@@ -35,29 +35,49 @@ local try = Data.try
 
 local items, uses, cooking = nil, nil, nil
 
-local function loadItems()
-    if items then return items end
+local loading = nil
+
+local function startItems()
     local instance = FindFirstOf("BP_SGKGameInstance_C")
-    if not valid(instance) then return nil end
-    local found = {}
-    local details = instance.CachedItemDetails
+    if not valid(instance) then return false end
+    local pending = {}
     pcall(function()
         instance.CachedItemIDToDetailsIndex:ForEach(function(key, value)
-            local id = key:get():ToString()
-            local row = details[value:get() + 1]
-            if row then
-                local consumable = try(function() return row[Key.consumable] end)
-                found[id] = {
-                    name = try(function() return row[Key.name]:ToString() end) or id,
-                    weight = try(function() return row[Key.weight] end) or 0,
-                    fuel = try(function() return row[Key.fuel] end) or 0,
-                    hunger = consumable and try(function() return consumable[Key.hunger] end) or 0,
-                    thirst = consumable and try(function() return consumable[Key.thirst] end) or 0,
-                }
-            end
+            pending[#pending + 1] = { key:get():ToString(), value:get() + 1 }
         end)
     end)
-    if next(found) then items = found end
+    if #pending == 0 then return false end
+    loading = { details = instance.CachedItemDetails, pending = pending, position = 1, found = {} }
+    return true
+end
+
+function Data.warm(budget)
+    if items then return true end
+    if not loading and not startItems() then return false end
+    local work = loading
+    local last = math.min(#work.pending, work.position + (budget or math.huge) - 1)
+    for index = work.position, last do
+        local id, position = work.pending[index][1], work.pending[index][2]
+        local row = try(function() return work.details[position] end)
+        if row then
+            local consumable = try(function() return row[Key.consumable] end)
+            work.found[id] = {
+                name = try(function() return row[Key.name]:ToString() end) or id,
+                weight = try(function() return row[Key.weight] end) or 0,
+                fuel = try(function() return row[Key.fuel] end) or 0,
+                hunger = consumable and try(function() return consumable[Key.hunger] end) or 0,
+                thirst = consumable and try(function() return consumable[Key.thirst] end) or 0,
+            }
+        end
+    end
+    work.position = last + 1
+    if work.position <= #work.pending then return false end
+    items, loading = work.found, nil
+    return true
+end
+
+local function loadItems()
+    Data.warm(math.huge)
     return items
 end
 

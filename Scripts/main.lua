@@ -36,6 +36,7 @@ local settings = Hub.settings({
 
 local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractContextMenuEntry.BP_InteractContextMenuEntry_C"
 local TOOLTIP_POLL_MS = 250
+local ITEMS_PER_STEP = 60
 local SLOT = {
     id = "ItemID_12_BF71A7764CB5AA9C7414C8B6682828FC", time = "Time_6_51E1F19A4EC9904979CC80B79F2EEE7B",
 }
@@ -339,6 +340,7 @@ end
 
 LoopInGameThreadWithDelay(TOOLTIP_POLL_MS, function() pcall(pollTooltips) end)
 LoopInGameThreadAfterFrames(10, function()
+    if not Data.warm(ITEMS_PER_STEP) then return end
     local ok, problem = pcall(stepLabels)
     if not ok and not state.labelReported then
         state.labelReported = true
