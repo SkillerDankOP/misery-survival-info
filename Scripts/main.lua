@@ -1,0 +1,349 @@
+local Data = require("data")
+
+local TAG = "[MiseryInfo] "
+local function log(message) print(TAG .. message .. "\n") end
+local valid, try = Data.valid, Data.try
+
+local T = Hub.translate({
+    ru = {
+        ["Survival info"] = "Полезная информация",
+        ["Status labels"] = "Метки состояния",
+        ["Label distance (m)"] = "Дальность меток (м)",
+        ["Extra tooltip info"] = "Больше данных в подсказках",
+        ["Needs fertilizer"] = "Нужно удобрение",
+        ["Needs fuel"] = "Нужно топливо",
+        ["Off"] = "Выкл",
+        ["No power"] = "Нет питания",
+        ["Fuel %d%%"] = "Топливо %d%%",
+        ["Charge %d%%"] = "Заряд %d%%",
+        ["%s left"] = "ещё %s",
+        ["Per kg: %d food, %d water"] = "На кг: еда %d, вода %d",
+        ["Per kg: %d food"] = "На кг: еда %d",
+        ["Per kg: %d water"] = "На кг: вода %d",
+        ["Burns for %s"] = "Горит %s",
+        ["Used in: %s"] = "Нужно для: %s",
+        ["%s and %d more"] = "%s и ещё %d",
+    },
+})
+
+local settings = Hub.settings({
+    title = "Survival info",
+    translate = T,
+    { key = "labels", label = "Status labels", type = "toggle", default = true },
+    { key = "label_distance", label = "Label distance (m)", type = "number", min = 2, max = 30, step = 1, default = 10 },
+    { key = "tooltips", label = "Extra tooltip info", type = "toggle", default = true },
+})
+
+local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractContextMenuEntry.BP_InteractContextMenuEntry_C"
+local TOOLTIP_POLL_MS = 250
+local SLOT = {
+    id = "ItemID_12_BF71A7764CB5AA9C7414C8B6682828FC", time = "Time_6_51E1F19A4EC9904979CC80B79F2EEE7B",
+}
+local ITEM_ID = "ID_2_84C2CB8945979246059C568DCD463423"
+local CROP_TYPE = 3
+local SCAN_SECONDS, UPDATE_SECONDS, CREATES_PER_STEP, LABEL_LIFT, LABEL_MAX_HEIGHT, DRAIN_WINDOW = 3, 0.5, 2, 15, 80, 60
+local DISCOVERY_MARGIN, TRACE_CHANNEL = 1500, 0
+local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
+local USED_IN_SHOWN = 4
+
+local state = { sources = {}, scannedAt = -100, updatedAt = -100, labels = {}, drain = {}, tooltips = {} }
+
+local function playerInventory()
+    if valid(state.player) then return state.player end
+    for _, inventory in ipairs(FindAllOf("BP_PlayerInventory_C") or {}) do
+        if valid(inventory) and not (try(function() return inventory:GetFullName() end) or "Default__"):find("Default__", 1, true) then
+            state.player = inventory
+            return inventory
+        end
+    end
+end
+
+local function pawnLocation()
+    local player = playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    return valid(pawn) and try(function() return pawn:K2_GetActorLocation() end)
+end
+
+local function menuOpen()
+    local player = playerInventory()
+    return player ~= nil and try(function() return player.InventoryOpen end) == true
+end
+
+local function lookTarget()
+    for _, plate in ipairs(FindAllOf("BP_ItemName_C") or {}) do
+        if valid(plate) and try(function() return plate:IsVisible() end) == true then
+            local actor = try(function() return plate.LastActor end)
+            if valid(actor) then return actor:GetAddress() end
+        end
+    end
+end
+
+local function cookingStatus(component)
+    local active, soonest, product, total = 0, nil, nil, nil
+    pcall(function()
+        component.CookingSlots:ForEach(function(_, wrapped)
+            local slot = wrapped:get()
+            local id = slot[SLOT.id]:ToString()
+            if id ~= "None" then
+                active = active + 1
+                local remaining = tonumber(slot[SLOT.time]) or 0
+                if not soonest or remaining < soonest then
+                    soonest = remaining
+                    local recipe = Data.cooking(id)
+                    product = recipe and recipe.product or id
+                    total = recipe and recipe.time
+                end
+            end
+        end)
+    end)
+    if active == 0 then return nil end
+    local text = Data.name(product)
+    if total and total > 0 and soonest then
+        text = text .. string.format("  %d%%", math.floor((1 - soonest / total) * 100 + 0.5))
+    end
+    local on = try(function() return component.SwitchedOn end) == true
+    if on then
+        text = text .. "  " .. T("%s left", Data.duration(soonest or 0))
+    elseif try(function() return component.RequireFuel end) == true then
+        text = text .. "  " .. (try(function() return component.CookingType end) == CROP_TYPE and T("Needs fertilizer") or T("Needs fuel"))
+    else
+        text = text .. "  " .. T("Off")
+    end
+    return text
+end
+
+local function powerStatus(owner, power)
+    local key = owner:GetAddress()
+    if try(function() return power.IsBattery end) == true then
+        local charge = try(function() return power.BatteryPower end) or 0
+        local maximum = try(function() return power.MaxBatteryPower end) or 0
+        if maximum <= 0 then return nil end
+        local fuel = (try(function() return owner:GetFullName() end) or ""):find("Generator", 1, true) ~= nil
+        local text = fuel and T("Fuel %d%%", math.floor(charge / maximum * 100 + 0.5)) or T("Charge %d%%", math.floor(charge / maximum * 100 + 0.5))
+        local now = os.clock()
+        local history = state.drain[key]
+        if not history or charge > history.charge + 0.001 then
+            history = { charge = charge, at = now }
+            state.drain[key] = history
+        elseif now - history.at >= 5 and charge < history.charge then
+            local rate = (history.charge - charge) / (now - history.at)
+            text = text .. "  " .. T("%s left", Data.duration(charge / rate))
+            if now - history.at > DRAIN_WINDOW then state.drain[key] = { charge = charge, at = now } end
+        end
+        return text
+    end
+    local required = try(function() return power.RequiredPower end) or 0
+    if required > 0 and try(function() return power.HasRequiredPower end) == false then return T("No power") end
+end
+
+local function collect(here, reach)
+    local list = {}
+    local function near(owner)
+        local spot = try(function() return owner:K2_GetActorLocation() end)
+        if spot and (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach then return spot end
+    end
+    for _, component in ipairs(FindAllOf("BP_CookingComponent_C") or {}) do
+        local owner = valid(component) and try(function() return component:GetOwner() end)
+        local spot = valid(owner) and near(owner)
+        if spot then
+            list[#list + 1] = { owner = owner, spot = spot, read = function() return cookingStatus(component) end }
+        end
+    end
+    for _, power in ipairs(FindAllOf("BP_MasterPowerComponent_C") or {}) do
+        local owner = valid(power) and try(function() return power:GetOwner() end)
+        local spot = valid(owner) and near(owner)
+        if spot then
+            list[#list + 1] = { owner = owner, spot = spot, read = function() return powerStatus(owner, power) end }
+        end
+    end
+    return list
+end
+
+local function createLabel(owner)
+    local player = playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local controller = valid(pawn) and try(function() return pawn.Controller end)
+    local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+    local class = StaticFindObject(ENTRY_CLASS)
+    local componentClass = StaticFindObject("/Script/UMG.WidgetComponent")
+    if not valid(controller) or not valid(lib) or not valid(class) or not valid(componentClass) then return nil end
+    local widget = try(function() return lib:Create(pawn, class, controller) end)
+    if not valid(widget) then return nil end
+    local identity = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local component = try(function() return owner:AddComponentByClass(componentClass, false, identity, false) end)
+    if not valid(component) then return nil end
+    pcall(function() component:SetCollisionEnabled(0) end)
+    pcall(function() component:SetGenerateOverlapEvents(false) end)
+    pcall(function()
+        component:SetWidgetSpace(1)
+        component:SetDrawAtDesiredSize(true)
+        component:SetWidget(widget)
+    end)
+    pcall(function() widget.Selected:SetVisibility(1) end)
+    local origin, extent = {}, {}
+    pcall(function() owner:GetActorBounds(true, origin, extent, false) end)
+    local base = try(function() return owner:K2_GetActorLocation() end)
+    if base and type(origin.Z) == "number" and type(extent.Z) == "number" then
+        local top = math.min(origin.Z + extent.Z, base.Z + LABEL_MAX_HEIGHT)
+        pcall(function() component:K2_SetWorldLocation({ X = origin.X, Y = origin.Y, Z = top + LABEL_LIFT }, false, {}, false) end)
+    end
+    return { component = component, widget = widget, text = nil, shown = true }
+end
+
+local function cameraLocation()
+    local player = playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local manager = valid(pawn) and try(function() return pawn.Controller.PlayerCameraManager end)
+    return valid(manager) and try(function() return manager:GetCameraLocation() end), pawn
+end
+
+local function canSee(owner, label, camera, pawn)
+    local point = try(function() return label.component:K2_GetComponentLocation() end)
+    local kismet = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not point or not camera or not valid(kismet) then return true end
+    local hit = {}
+    local ok = pcall(function()
+        kismet:LineTraceSingle(owner, camera, point, TRACE_CHANNEL, false, { pawn }, 0, hit, true, NO_COLOR, NO_COLOR, 0)
+    end)
+    if not ok or not hit.bBlockingHit then return true end
+    local blocker = try(function() return hit.Component:Get():GetOwner() end)
+    return valid(blocker) and blocker:GetAddress() == owner:GetAddress()
+end
+
+local function show(label, visible)
+    if label.shown == visible then return end
+    label.shown = visible
+    pcall(function() label.component:SetVisibility(visible, true) end)
+end
+
+local function setLabel(label, text)
+    if label.text == text then return end
+    label.text = text
+    for _, name in ipairs({ "TextBlock_86", "TextBlock" }) do
+        local block = try(function() return label.widget[name] end)
+        if valid(block) then pcall(function() block:SetText(FText(text)) end) end
+    end
+end
+
+local function destroyLabel(label)
+    if valid(label.component) then pcall(function() label.component:K2_DestroyComponent(label.component) end) end
+end
+
+local function clearLabels()
+    for key, label in pairs(state.labels) do
+        destroyLabel(label)
+        state.labels[key] = nil
+    end
+end
+
+local function stepLabels()
+    if not settings.labels then
+        if next(state.labels) then clearLabels() end
+        return
+    end
+    if menuOpen() then
+        for _, label in pairs(state.labels) do show(label, false) end
+        return
+    end
+    local here = pawnLocation()
+    if not here then return end
+    local reach = settings.label_distance * 100
+    if os.clock() - state.scannedAt > SCAN_SECONDS then
+        state.sources, state.scannedAt = collect(here, reach + DISCOVERY_MARGIN), os.clock()
+    end
+    if os.clock() - state.updatedAt < UPDATE_SECONDS then return end
+    state.updatedAt = os.clock()
+    local looked, created, seen = lookTarget(), 0, {}
+    local camera, pawn = cameraLocation()
+    for _, source in ipairs(state.sources) do
+        local spot = source.spot
+        local near = (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+        if near and valid(source.owner) then
+            local key = source.owner:GetAddress()
+            local text = source.read()
+            if text then
+                seen[key] = true
+                local label = state.labels[key]
+                if not label and created < CREATES_PER_STEP then
+                    label = createLabel(source.owner)
+                    created = created + 1
+                    state.labels[key] = label
+                end
+                if label then
+                    setLabel(label, text)
+                    show(label, key ~= looked and canSee(source.owner, label, camera, pawn))
+                end
+            end
+        end
+    end
+    for key, label in pairs(state.labels) do
+        if not seen[key] or not valid(label.component) then
+            destroyLabel(label)
+            state.labels[key] = nil
+        end
+    end
+end
+
+local function tooltipLines(id)
+    local item = Data.item(id)
+    if not item then return {} end
+    local lines = {}
+    if item.weight > 0 and (item.hunger > 0 or item.thirst > 0) then
+        local food, water = math.floor(item.hunger / item.weight + 0.5), math.floor(item.thirst / item.weight + 0.5)
+        if item.hunger > 0 and item.thirst > 0 then lines[#lines + 1] = T("Per kg: %d food, %d water", food, water)
+        elseif item.hunger > 0 then lines[#lines + 1] = T("Per kg: %d food", food)
+        else lines[#lines + 1] = T("Per kg: %d water", water) end
+    end
+    if item.fuel > 0 and Data.isFuel(id) then lines[#lines + 1] = T("Burns for %s", Data.duration(item.fuel)) end
+    local uses = Data.usedIn(id)
+    if #uses > 0 then
+        local shown = {}
+        for index = 1, math.min(#uses, USED_IN_SHOWN) do shown[#shown + 1] = uses[index] end
+        local text = table.concat(shown, ", ")
+        if #uses > USED_IN_SHOWN then text = T("%s and %d more", text, #uses - USED_IN_SHOWN) end
+        lines[#lines + 1] = T("Used in: %s", text)
+    end
+    return lines
+end
+
+local function decorateTooltip(tooltip)
+    if not settings.tooltips or not valid(tooltip) then return end
+    local block = try(function() return tooltip.ItemDescriptionText end)
+    if not valid(block) then return end
+    local id = try(function() return tooltip.InvItem[ITEM_ID]:ToString() end)
+    if not id or id == "None" then return end
+    local current = try(function() return block:GetText():ToString() end) or ""
+    local record = state.tooltips[block:GetAddress()]
+    if not record or record.shown ~= current then record = { base = current } end
+    local lines = tooltipLines(id)
+    local text = record.base
+    if #lines > 0 then text = (text ~= "" and text .. "\n\n" or "") .. table.concat(lines, "\n") end
+    record.shown = text
+    state.tooltips[block:GetAddress()] = record
+    if text ~= current then pcall(function() block:SetText(FText(text)) end) end
+end
+
+local function pollTooltips()
+    if not settings.tooltips or not menuOpen() then return end
+    for _, tooltip in ipairs(FindAllOf("BP_ItemTooltip_C") or {}) do
+        local name = valid(tooltip) and (try(function() return tooltip:GetFullName() end) or "") or ""
+        local live = name:find("/Engine/Transient", 1, true) and not name:find("Default__", 1, true)
+        local ok, problem = true, nil
+        if live then ok, problem = pcall(decorateTooltip, tooltip) end
+        if not ok and not state.reported then
+            state.reported = true
+            log("tooltip failed: " .. tostring(problem))
+        end
+    end
+end
+
+LoopInGameThreadWithDelay(TOOLTIP_POLL_MS, function() pcall(pollTooltips) end)
+LoopInGameThreadAfterFrames(10, function()
+    local ok, problem = pcall(stepLabels)
+    if not ok and not state.labelReported then
+        state.labelReported = true
+        log("labels failed: " .. tostring(problem))
+    end
+end)
+Hub.onUnload(clearLabels)
+log("START")
