@@ -47,7 +47,7 @@ local T = Hub.translate({
         ["Stoves, planters and generators at your base"] = "Плиты, грядки и генераторы на базе",
         ["Ready"] = "Готово",
         ["Burning fuel"] = "Горит впустую",
-        ["Base: %d need you"] = "База: нужно внимание (%d)",
+        ["%d need you"] = "Нужно внимание: %d",
         ["Emission countdown on screen"] = "Отсчёт до выброса на экране",
         ["Last 10 minutes"] = "Последние 10 минут",
     },
@@ -383,7 +383,7 @@ end
 
 local NOTE_COLOR = { R = 0.95, G = 0.8, B = 0.45, A = 1 }
 local MARKER_COLOR = { R = 0.95, G = 0.72, B = 0.3, A = 1 }
-local BOARD_MS, EMISSION_WARN, EMISSION_SHOW, MARKER_SPREAD, MARKER_NEAR = 1000, 120, 3600, 2500, 4000
+local BOARD_MS, EMISSION_WARN, EMISSION_SHOW, MARKER_SPREAD, BASE_REACH = 1000, 120, 3600, 400, 6000
 local TIMER_SOON, TIMER_ATTENTION, TIMER_DANGER = 600, 300, 60
 local board = { markers = {}, last = nil }
 local boardPanel = Hub.layout.panel({
@@ -439,19 +439,23 @@ end
 local function syncMarkers(rows, here)
     local map = Hub.shared and Hub.shared("MiseryMap")
     local wanted = {}
-    if map and map.addMarker and settings.map_alerts and here then
+    local atBase = false
+    for _, row in ipairs(rows) do
+        if here and row.spot and (row.spot.X - here.X) ^ 2 + (row.spot.Y - here.Y) ^ 2 <= BASE_REACH * BASE_REACH then
+            atBase = true
+            break
+        end
+    end
+    if map and map.addMarker and settings.map_alerts and atBase then
         for index, group in ipairs(markerGroups(rows)) do
-            local away = (group.spot.X - here.X) ^ 2 + (group.spot.Y - here.Y) ^ 2 >= MARKER_NEAR * MARKER_NEAR
             local key = "info:" .. index
-            if away then
-                wanted[key] = true
-                local first = group.rows[1]
-                local label = #group.rows == 1 and first.name .. ": " .. T(REASONS[first.attention]) or T("Base: %d need you", #group.rows)
-                local signature = label .. string.format("@%.0f,%.0f", group.spot.X, group.spot.Y)
-                if board.markers[key] ~= signature then
-                    board.markers[key] = signature
-                    pcall(map.addMarker, key, group.spot, label, MARKER_COLOR)
-                end
+            wanted[key] = true
+            local first = group.rows[1]
+            local label = #group.rows == 1 and first.name .. ": " .. T(REASONS[first.attention]) or T("%d need you", #group.rows)
+            local signature = label .. string.format("@%.0f,%.0f", group.spot.X, group.spot.Y)
+            if board.markers[key] ~= signature then
+                board.markers[key] = signature
+                pcall(map.addMarker, key, group.spot, label, MARKER_COLOR)
             end
         end
     end

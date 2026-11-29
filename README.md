@@ -6,7 +6,7 @@ Know what your base needs without walking around it: a board of every stove, pla
 ## Features
 - **Base board**: every stove, smelter, planter, generator and battery you built, on one list on screen while you play. It steps aside when you open the inventory, and one key switches it between On screen, With the inventory, Always and Off.
 - **Alerts**: "Mangal: Cooked meat ready", "Generator: Out of fuel" or "Large Crop: Needs fertilizer" pop up wherever you are.
-- **On the map**: devices that need you show on the [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725) compass and mini-map.
+- **On the map**: while you are at your base, devices that need you show on the [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725) compass and mini-map.
 - **Emission countdown**: a small timer above your status bars shows when the next emission comes, out in the zone or at home, and a warning appears two minutes before it. Keep it on all the time, only for the last 10 minutes, or off.
 - **Status labels**: look at a planter, stove or generator to see the crop and its progress, what is cooking and the time left, or the fuel level and how long it lasts.
 - **Item tooltips** add food and water per kg, burn time for fuels, and which recipes use the item.
