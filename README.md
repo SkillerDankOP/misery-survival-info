@@ -1,6 +1,8 @@
 # Survival Info
 Know what your base needs without walking around it: a board of every stove, planter and generator, alerts when something is ready or runs dry, and more out of item tooltips.
 
+*These mods are new and still in active development, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.*
+
 ## Features
 - **Base board**: every stove, smelter, planter, generator and battery you built, on one list on screen while you play. It steps aside when you open the inventory, and one key switches it between On screen, With the inventory, Always and Off.
 - **Alerts**: "Mangal: Cooked meat ready", "Generator: Out of fuel" or "Large Crop: Needs fertilizer" pop up wherever you are.
