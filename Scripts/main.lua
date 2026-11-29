@@ -1,4 +1,7 @@
 local Data = require("data")
+local Base = require("base")
+local Board = require("board")
+local Timer = require("timer")
 
 local TAG = "[MiseryInfo] "
 local function log(message) print(TAG .. message .. "\n") end
@@ -23,6 +26,30 @@ local T = Hub.translate({
         ["Burns for %s"] = "Горит %s",
         ["Used in: %s"] = "Нужно для: %s",
         ["%s and %d more"] = "%s и ещё %d",
+        ["Base board"] = "Сводка базы",
+        ["With the inventory"] = "С инвентарём",
+        ["Always"] = "Всегда",
+        ["Switch the base board"] = "Переключить сводку базы",
+        ["On screen"] = "На экране",
+        ["Base alerts"] = "Оповещения базы",
+        ["Base alerts on the map"] = "Оповещения базы на карте",
+        ["Emission warning"] = "Предупреждение о выбросе",
+        ["Base"] = "База",
+        ["%s: %s"] = "%s: %s",
+        ["%s: %s ready"] = "%s: %s готово",
+        ["%d ready"] = "готово: %d",
+        ["Out of fuel"] = "Нет топлива",
+        ["Burning fuel, nothing cooking"] = "Горит впустую",
+        ["No power: %s"] = "Нет питания: %s",
+        ["%d idle"] = "без дела: %d",
+        ["Next emission in %s"] = "Выброс через %s",
+        ["Emission in %s"] = "Выброс через %s",
+        ["Stoves, planters and generators at your base"] = "Плиты, грядки и генераторы на базе",
+        ["Ready"] = "Готово",
+        ["Burning fuel"] = "Горит впустую",
+        ["Base: %d need you"] = "База: нужно внимание (%d)",
+        ["Emission countdown on screen"] = "Отсчёт до выброса на экране",
+        ["Last 10 minutes"] = "Последние 10 минут",
     },
 })
 
@@ -32,6 +59,22 @@ local settings = Hub.settings({
     { key = "labels", label = "Status labels", type = "toggle", default = true },
     { key = "label_distance", label = "Label distance (m)", type = "number", min = 2, max = 30, step = 1, default = 10 },
     { key = "tooltips", label = "Extra tooltip info", type = "toggle", default = true },
+    {
+        key = "board", label = "Base board", type = "choice", default = "hud", group = "Base",
+        description = "Stoves, planters and generators at your base",
+        choices = {
+            { value = "hud", label = "On screen" }, { value = "inventory", label = "With the inventory" },
+            { value = "always", label = "Always" }, { value = "off", label = "Off" },
+        },
+    },
+    { key = "boardKey", label = "Switch the base board", type = "keybind", default = "", group = "Base" },
+    { key = "base_alerts", label = "Base alerts", type = "toggle", default = true, group = "Base" },
+    { key = "map_alerts", label = "Base alerts on the map", type = "toggle", default = true, group = "Base" },
+    { key = "emission_warning", label = "Emission warning", type = "toggle", default = true, group = "Base" },
+    {
+        key = "emission_timer", label = "Emission countdown on screen", type = "choice", default = "always", group = "Base",
+        choices = { { value = "always", label = "Always" }, { value = "soon", label = "Last 10 minutes" }, { value = "off", label = "Off" } },
+    },
 })
 
 local ENTRY_CLASS = "/Game/SurvivalGameKitV2/Blueprints/Widgets/BP_InteractContextMenuEntry.BP_InteractContextMenuEntry_C"
@@ -338,6 +381,197 @@ local function pollTooltips()
     end
 end
 
+local NOTE_COLOR = { R = 0.95, G = 0.8, B = 0.45, A = 1 }
+local MARKER_COLOR = { R = 0.95, G = 0.72, B = 0.3, A = 1 }
+local BOARD_MS, EMISSION_WARN, EMISSION_SHOW, MARKER_SPREAD, MARKER_NEAR = 1000, 120, 3600, 2500, 4000
+local TIMER_SOON, TIMER_ATTENTION, TIMER_DANGER = 600, 300, 60
+local board = { markers = {}, last = nil }
+local boardPanel = Hub.layout.panel({
+    id = "board", title = T("Base board"), edge = "right", order = 20, avoidContainers = true,
+    settings = settings, modeKey = "board", toggleKey = "boardKey", cycle = { "hud", "always", "inventory", "off" },
+    labels = { hud = T("On screen"), inventory = T("With the inventory"), always = T("Always"), off = T("Off") },
+})
+local timerPanel = Hub.layout.panel({ id = "emission", edge = "bottomleft", order = 10 })
+
+local function notify(text)
+    if not settings.base_alerts then return end
+    Hub.notify(text, NOTE_COLOR)
+    log("alert " .. text)
+end
+
+local function globalManager()
+    if valid(board.manager) then return board.manager end
+    for _, manager in ipairs(FindAllOf("BP_GlobalManager_C") or {}) do
+        if valid(manager) and not (try(function() return manager:GetFullName() end) or "Default__"):find("Default__", 1, true) then
+            board.manager = manager
+            return manager
+        end
+    end
+end
+
+local function emissionLeft()
+    local manager = globalManager()
+    if not manager or try(function() return manager["FreezeTimer?"] end) == true then return nil end
+    local left = try(function() return manager.TimeUntilEmmision end)
+    if type(left) == "number" and left > 0 then return left end
+end
+
+local REASONS = { fuel = "Needs fuel", fertilizer = "Needs fertilizer", ready = "Ready", off = "Off", burning = "Burning fuel" }
+
+local function markerGroups(rows)
+    local groups = {}
+    for _, row in ipairs(rows) do
+        if REASONS[row.attention] and row.spot then
+            local group
+            for _, candidate in ipairs(groups) do
+                if (candidate.spot.X - row.spot.X) ^ 2 + (candidate.spot.Y - row.spot.Y) ^ 2 <= MARKER_SPREAD * MARKER_SPREAD then group = candidate break end
+            end
+            if group then
+                group.rows[#group.rows + 1] = row
+            else
+                groups[#groups + 1] = { spot = row.spot, rows = { row } }
+            end
+        end
+    end
+    return groups
+end
+
+local function syncMarkers(rows, here)
+    local map = Hub.shared and Hub.shared("MiseryMap")
+    local wanted = {}
+    if map and map.addMarker and settings.map_alerts and here then
+        for index, group in ipairs(markerGroups(rows)) do
+            local away = (group.spot.X - here.X) ^ 2 + (group.spot.Y - here.Y) ^ 2 >= MARKER_NEAR * MARKER_NEAR
+            local key = "info:" .. index
+            if away then
+                wanted[key] = true
+                local first = group.rows[1]
+                local label = #group.rows == 1 and first.name .. ": " .. T(REASONS[first.attention]) or T("Base: %d need you", #group.rows)
+                local signature = label .. string.format("@%.0f,%.0f", group.spot.X, group.spot.Y)
+                if board.markers[key] ~= signature then
+                    board.markers[key] = signature
+                    pcall(map.addMarker, key, group.spot, label, MARKER_COLOR)
+                end
+            end
+        end
+    end
+    for key in pairs(board.markers) do
+        if not wanted[key] then
+            board.markers[key] = nil
+            if map and map.removeMarker then pcall(map.removeMarker, key) end
+        end
+    end
+end
+
+local function boardLines(summary, left)
+    local lines = {}
+    if left and left <= EMISSION_SHOW then
+        lines[#lines + 1] = { text = T("Next emission in %s", Data.duration(left)), tone = left <= EMISSION_WARN and "attention" or "dim" }
+    end
+    local grouped = {}
+    for _, row in ipairs(summary.rows) do
+        local tone = row.attention and "attention" or "normal"
+        local key = row.name .. "\n" .. row.text .. "\n" .. tone
+        local line = grouped[key]
+        if line then
+            line.count = line.count + 1
+        else
+            line = { name = row.name, body = row.text, tone = tone, count = 1 }
+            grouped[key] = line
+            lines[#lines + 1] = line
+        end
+    end
+    for _, line in ipairs(lines) do
+        if line.body then
+            line.text = (line.count > 1 and string.format("%s (%d)", line.name, line.count) or line.name) .. ": " .. line.body
+        end
+    end
+    if #summary.unpowered > 0 then
+        local names = {}
+        for index = 1, math.min(#summary.unpowered, USED_IN_SHOWN) do names[#names + 1] = summary.unpowered[index] end
+        local text = table.concat(names, ", ")
+        if #summary.unpowered > USED_IN_SHOWN then text = T("%s and %d more", text, #summary.unpowered - USED_IN_SHOWN) end
+        lines[#lines + 1] = { text = T("No power: %s", text), tone = "attention" }
+    end
+    if summary.idle > 0 then lines[#lines + 1] = { text = T("%d idle", summary.idle), tone = "dim" } end
+    if #lines > 0 then table.insert(lines, 1, { text = T("Base"), tone = "title" }) end
+    return lines
+end
+
+local function stepBoard()
+    local player = playerInventory()
+    local pawn = player and try(function() return player.SGKCharacter end)
+    local hud = player and try(function() return player.PlayerHUD end)
+    if not valid(pawn) or not valid(hud) then
+        if board.world then
+            board.world = nil
+            Board.destroy(boardPanel)
+            Timer.destroy(timerPanel)
+            Base.reset()
+        end
+        return
+    end
+    local world = hud:GetAddress() .. ":" .. pawn:GetAddress()
+    if board.world ~= world then
+        Board.destroy(boardPanel)
+        Timer.destroy(timerPanel)
+        Base.reset()
+        board.world, board.warned = world, nil
+    end
+    local summary = Base.step(T, notify)
+    syncMarkers(summary.rows, try(function() return pawn:K2_GetActorLocation() end))
+    local left = emissionLeft()
+    if left and settings.emission_warning then
+        if left <= EMISSION_WARN and board.warned ~= true and (board.last or 0) > EMISSION_WARN then
+            board.warned = true
+            notify(T("Emission in %s", Data.duration(left)))
+        elseif left > EMISSION_WARN then
+            board.warned = nil
+        end
+    end
+    board.last = left
+    local timerMode = settings.emission_timer
+    local lines = boardPanel.allowed() and boardLines(summary, timerMode == "off" and left or nil) or {}
+    board.lines = lines
+    Board.show(boardPanel, hud, lines)
+    if left and timerMode ~= "off" and (timerMode == "always" or left <= TIMER_SOON) then
+        local tone = left <= TIMER_DANGER and "danger" or (left <= TIMER_ATTENTION and "attention" or "normal")
+        Timer.show(timerPanel, hud, T("Emission in %s", Data.duration(left)), tone)
+    else
+        Timer.hide(timerPanel)
+    end
+end
+
+local function clearBoard()
+    Board.destroy(boardPanel)
+    Timer.destroy(timerPanel)
+    local map = Hub.shared and Hub.shared("MiseryMap")
+    for key in pairs(board.markers) do
+        if map and map.removeMarker then pcall(map.removeMarker, key) end
+    end
+    board.markers = {}
+end
+
+if Hub.share then
+    Hub.share({
+        debug = function()
+            local texts = {}
+            for _, line in ipairs(board.lines or {}) do texts[#texts + 1] = line.text end
+            local markers = 0
+            for _ in pairs(board.markers) do markers = markers + 1 end
+            return { devices = Base.count(), lines = texts, board = Board.debug(boardPanel), timer = Timer.debug(timerPanel), markers = markers, emission = emissionLeft(), layout = Hub.layout.debug and Hub.layout.debug() }
+        end,
+    })
+end
+
+LoopInGameThreadWithDelay(BOARD_MS, function()
+    if not Data.warm(ITEMS_PER_STEP) then return end
+    local ok, problem = pcall(stepBoard)
+    if not ok and not board.reported then
+        board.reported = true
+        log("board failed: " .. tostring(problem))
+    end
+end)
 LoopInGameThreadWithDelay(TOOLTIP_POLL_MS, function() pcall(pollTooltips) end)
 LoopInGameThreadAfterFrames(10, function()
     if not Data.warm(ITEMS_PER_STEP) then return end
@@ -347,5 +581,8 @@ LoopInGameThreadAfterFrames(10, function()
         log("labels failed: " .. tostring(problem))
     end
 end)
-Hub.onUnload(clearLabels)
+Hub.onUnload(function()
+    clearLabels()
+    clearBoard()
+end)
 log("START")
