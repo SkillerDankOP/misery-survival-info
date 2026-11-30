@@ -4,7 +4,7 @@ local UI = Hub.ui
 local valid, try = UI.valid, UI.try
 
 local COLLAPSED, PASS_THROUGH, LEFT = 1, 3, 0
-local FONT_SHARE, PAD_FONTS = 0.72, 0.35
+local FONT_SHARE, PAD_FONTS = 0.72, 0.8
 local TONES = {
     title = { R = 0.85, G = 0.82, B = 0.72, A = 1 },
     normal = { R = 1, G = 1, B = 1, A = 0.88 },
@@ -34,7 +34,7 @@ local function templates(hud)
     if not valid(itemName) then itemName = hudRoot and UI.find(hudRoot, "BP_ItemName") end
     local root = valid(itemName) and UI.treeRoot(itemName)
     if not root then return nil end
-    found = { canvas = hudRoot, plate = UI.find(root, "Backround"), text = firstText(root) }
+    found = { canvas = hudRoot, text = firstText(root) }
     cache = { [key] = found }
     return found
 end
@@ -43,17 +43,13 @@ Board.templates = templates
 local function build(hud)
     local t = templates(hud)
     if not t then return nil end
-    local plate, box = UI.make(hud, "Border"), UI.make(hud, "VerticalBox")
-    if not valid(plate) or not valid(box) then return nil end
-    if valid(t.plate) then UI.copyStyle(plate, t.plate) end
+    local box = UI.make(hud, "VerticalBox")
+    if not valid(box) then return nil end
+    pcall(function() box:SetVisibility(PASS_THROUGH) end)
     local size = try(function() return t.text.Font.Size end) or 16
     local pad = size * FONT_SHARE * PAD_FONTS
-    pcall(function()
-        plate:SetVisibility(PASS_THROUGH)
-        box:SetVisibility(PASS_THROUGH)
-        plate:SetContent(box)
-        plate:SetPadding({ Left = pad * 2, Top = pad, Right = pad * 2, Bottom = pad })
-    end)
+    local plate = UI.surface(hud, box, { Left = pad * 1.5, Top = pad, Right = pad * 1.5, Bottom = pad })
+    if not valid(plate) then return nil end
     return { plate = plate, box = box, template = t.text, rows = {}, hud = hud }
 end
 
