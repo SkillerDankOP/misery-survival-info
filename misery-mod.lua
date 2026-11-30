@@ -1,8 +1,8 @@
 return {
     id = "MiseryInfo",
     name = "Survival Info",
-    version = "1.1.2",
+    version = "1.1.3",
     entry = "Scripts/main.lua",
     requires = { "MiseryModHub" },
-    hub = "1.7.0",
+    hub = "1.9.0",
 }

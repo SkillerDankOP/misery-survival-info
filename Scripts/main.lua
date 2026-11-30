@@ -92,15 +92,7 @@ local USED_IN_SHOWN = 4
 
 local state = { sources = {}, scannedAt = -100, updatedAt = -100, labels = {}, drain = {}, tooltips = {} }
 
-local function playerInventory()
-    if valid(state.player) then return state.player end
-    for _, inventory in ipairs(FindAllOf("BP_PlayerInventory_C") or {}) do
-        if valid(inventory) and not (try(function() return inventory:GetFullName() end) or "Default__"):find("Default__", 1, true) then
-            state.player = inventory
-            return inventory
-        end
-    end
-end
+local playerInventory = Hub.player
 
 local function pawnLocation()
     local player = playerInventory()
