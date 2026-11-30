@@ -30,7 +30,8 @@ local function templates(hud)
     local found = cache[key]
     if found and valid(found.canvas) and valid(found.text) then return found end
     local hudRoot = UI.treeRoot(hud)
-    local itemName = hudRoot and UI.find(hudRoot, "BP_ItemName")
+    local itemName = try(function() return hud.BP_ItemName end)
+    if not valid(itemName) then itemName = hudRoot and UI.find(hudRoot, "BP_ItemName") end
     local root = valid(itemName) and UI.treeRoot(itemName)
     if not root then return nil end
     found = { canvas = hudRoot, plate = UI.find(root, "Backround"), text = firstText(root) }
