@@ -182,16 +182,22 @@ local function collect(here, reach)
         local owner = valid(component) and try(function() return component:GetOwner() end)
         local spot = valid(owner) and near(owner)
         if spot then
-            list[#list + 1] = { owner = owner, spot = spot, read = function() return cookingStatus(component) end }
+            list[#list + 1] = { owner = owner, component = component, spot = spot, read = function() return cookingStatus(component) end }
         end
     end
     for _, power in ipairs(FindAllOf("BP_MasterPowerComponent_C") or {}) do
         local owner = valid(power) and try(function() return power:GetOwner() end)
         local spot = valid(owner) and near(owner)
         if spot then
-            list[#list + 1] = { owner = owner, spot = spot, read = function() return powerStatus(owner, power) end }
+            list[#list + 1] = { owner = owner, component = power, spot = spot, read = function() return powerStatus(owner, power) end }
         end
     end
+    local kept = {}
+    for _, source in ipairs(list) do
+        local key = source.owner:GetAddress()
+        if state.drain[key] then kept[key] = state.drain[key] end
+    end
+    state.drain = kept
     return list
 end
 
@@ -272,13 +278,36 @@ local function clearLabels()
     end
 end
 
+local function labelLive(key)
+    local label = state.labels[key]
+    if not label then return nil end
+    if valid(label.component) and valid(label.widget) then return label end
+    destroyLabel(label)
+    state.labels[key] = nil
+end
+
+local function resetWorld()
+    clearLabels()
+    state.sources, state.scannedAt, state.drain = {}, -100, {}
+end
+
 local function stepLabels()
     if not settings.labels then
         if next(state.labels) then clearLabels() end
         return
     end
+    local player = playerInventory()
+    local character = player and try(function() return player.SGKCharacter end)
+    local world = valid(character) and character:GetAddress() or nil
+    if world ~= state.world then
+        resetWorld()
+        state.world = world
+    end
     if menuOpen() then
-        for _, label in pairs(state.labels) do show(label, false) end
+        for key in pairs(state.labels) do
+            local label = labelLive(key)
+            if label then show(label, false) end
+        end
         return
     end
     local here = pawnLocation()
@@ -294,12 +323,12 @@ local function stepLabels()
     for _, source in ipairs(state.sources) do
         local spot = source.spot
         local near = (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
-        if near and valid(source.owner) then
+        if near and valid(source.owner) and valid(source.component) then
             local key = source.owner:GetAddress()
             local text = source.read()
             if text then
                 seen[key] = true
-                local label = state.labels[key]
+                local label = labelLive(key)
                 if not label and created < CREATES_PER_STEP then
                     label = createLabel(source.owner)
                     created = created + 1
@@ -313,7 +342,7 @@ local function stepLabels()
         end
     end
     for key, label in pairs(state.labels) do
-        if not seen[key] or not valid(label.component) then
+        if not seen[key] or not valid(label.component) or not valid(label.widget) then
             destroyLabel(label)
             state.labels[key] = nil
         end
@@ -350,7 +379,7 @@ local function decorateTooltip(tooltip)
     if not id or id == "None" then return end
     local current = try(function() return block:GetText():ToString() end) or ""
     local record = state.tooltips[block:GetAddress()]
-    if not record or record.shown ~= current then record = { base = current } end
+    if not record or record.shown ~= current then record = { base = current, block = block } end
     local lines = tooltipLines(id)
     local text = record.base
     if #lines > 0 then text = (text ~= "" and text .. "\n\n" or "") .. table.concat(lines, "\n") end
@@ -361,6 +390,9 @@ end
 
 local function pollTooltips()
     if not settings.tooltips or not menuOpen() then return end
+    for key, record in pairs(state.tooltips) do
+        if not valid(record.block) then state.tooltips[key] = nil end
+    end
     for _, tooltip in ipairs(FindAllOf("BP_ItemTooltip_C") or {}) do
         local name = valid(tooltip) and (try(function() return tooltip:GetFullName() end) or "") or ""
         local live = name:find("/Engine/Transient", 1, true) and not name:find("Default__", 1, true)
@@ -577,6 +609,7 @@ LoopInGameThreadAfterFrames(10, function()
         log("labels failed: " .. tostring(problem))
     end
 end)
+if Hub.events then Hub.events.on("load", resetWorld) end
 Hub.onUnload(function()
     clearLabels()
     clearBoard()

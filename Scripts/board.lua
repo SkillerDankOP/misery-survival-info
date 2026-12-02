@@ -46,7 +46,8 @@ local function build(hud)
     local box = UI.make(hud, "VerticalBox")
     if not valid(box) then return nil end
     pcall(function() box:SetVisibility(PASS_THROUGH) end)
-    local size = try(function() return t.text.Font.Size end) or 16
+    local font = UI.structValue(t.text, "Font", "font")
+    local size = font and font.Size or 16
     local pad = size * FONT_SHARE * PAD_FONTS
     local plate = UI.surface(hud, box, { Left = pad * 1.5, Top = pad, Right = pad * 1.5, Bottom = pad })
     if not valid(plate) then return nil end
@@ -59,12 +60,14 @@ local function row(built, index)
     local block = UI.make(built.hud, "TextBlock")
     if not valid(block) then return nil end
     if valid(built.template) then UI.copyStyle(block, built.template) end
+    local font = UI.structValue(block, "Font", "font")
     pcall(function()
         block:SetVisibility(PASS_THROUGH)
         block:SetJustification(LEFT)
-        local font = block.Font
-        font.Size = math.max(1, math.floor(font.Size * FONT_SHARE + 0.5))
-        block:SetFont(font)
+        if font then
+            font.Size = math.max(1, math.floor(font.Size * FONT_SHARE + 0.5))
+            block:SetFont(font)
+        end
     end)
     local slot = try(function() return built.box:AddChildToVerticalBox(block) end)
     if valid(slot) then pcall(function() slot:SetHorizontalAlignment(LEFT) end) end

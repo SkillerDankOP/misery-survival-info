@@ -37,9 +37,17 @@ local items, uses, cooking = nil, nil, nil
 
 local loading = nil
 
+local function itemDetails()
+    local instance = try(function() return FindFirstOf("BP_SGKGameInstance_C") end)
+    if not valid(instance) then return nil end
+    local details = try(function() return instance.CachedItemDetails end)
+    local count = details and try(function() return details:GetArrayNum() end)
+    if type(count) == "number" then return details, count, instance end
+end
+
 local function startItems()
-    local instance = FindFirstOf("BP_SGKGameInstance_C")
-    if not valid(instance) then return false end
+    local _, count, instance = itemDetails()
+    if not count then return false end
     local pending = {}
     pcall(function()
         instance.CachedItemIDToDetailsIndex:ForEach(function(key, value)
@@ -47,7 +55,7 @@ local function startItems()
         end)
     end)
     if #pending == 0 then return false end
-    loading = { details = instance.CachedItemDetails, pending = pending, position = 1, found = {} }
+    loading = { count = count, pending = pending, position = 1, found = {} }
     return true
 end
 
@@ -55,10 +63,15 @@ function Data.warm(budget)
     if items then return true end
     if not loading and not startItems() then return false end
     local work = loading
+    local details, count = itemDetails()
+    if not details or count ~= work.count then
+        loading = nil
+        return false
+    end
     local last = math.min(#work.pending, work.position + (budget or math.huge) - 1)
     for index = work.position, last do
         local id, position = work.pending[index][1], work.pending[index][2]
-        local row = try(function() return work.details[position] end)
+        local row = try(function() return details[position] end)
         if row then
             local consumable = try(function() return row[Key.consumable] end)
             work.found[id] = {
@@ -139,22 +152,26 @@ function Data.cooking(id)
     return cooking[id]
 end
 
-local fuels = nil
+local fuels, fuelsAt = nil, nil
+local FUEL_REFRESH = 300
 
 function Data.isFuel(id)
-    if not fuels then
+    if not fuels or os.clock() - fuelsAt > FUEL_REFRESH then
         local found = {}
         for _, class in ipairs({ "BP_CookingComponent_C", "BP_CraftingComponent_C" }) do
             for _, component in ipairs(FindAllOf(class) or {}) do
-                pcall(function()
-                    component.FuelItems:ForEach(function(_, wrapped)
-                        found[wrapped:get().RowName:ToString()] = true
+                if valid(component) then
+                    pcall(function()
+                        component.FuelItems:ForEach(function(_, wrapped)
+                            found[wrapped:get().RowName:ToString()] = true
+                        end)
                     end)
-                end)
+                end
             end
         end
-        if not next(found) then return false end
-        fuels = found
+        if next(found) then fuels = found end
+        if not fuels then return false end
+        fuelsAt = os.clock()
     end
     return fuels[id] == true
 end

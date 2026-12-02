@@ -19,12 +19,14 @@ local function build(hud)
     local block = UI.make(hud, "TextBlock")
     if not valid(block) then return nil end
     if found and valid(found.text) then UI.copyStyle(block, found.text) end
+    local font = UI.structValue(block, "Font", "font")
     pcall(function()
         block:SetVisibility(PASS_THROUGH)
         block:SetJustification(LEFT)
-        local font = block.Font
-        font.Size = math.max(1, math.floor(font.Size * FONT_SHARE + 0.5))
-        block:SetFont(font)
+        if font then
+            font.Size = math.max(1, math.floor(font.Size * FONT_SHARE + 0.5))
+            block:SetFont(font)
+        end
     end)
     return { block = block }
 end
