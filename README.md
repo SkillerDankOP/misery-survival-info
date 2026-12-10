@@ -1,5 +1,5 @@
 ![](media/banner-772cd209ca.png)
-![](media/badges-en-b5767c238c.png)
+![](media/badges-en-669591c7a9.png)
 
 Know what your base needs without walking around it: a board of every stove, planter and generator, alerts when something is ready or runs dry, and more out of item tooltips.
 

@@ -479,34 +479,6 @@ local boardPanel = Hub.layout.panel({
     labels = { hud = T("On screen"), inventory = T("With the inventory"), always = T("Always"), off = T("Off") },
 })
 local timerPanel = Hub.layout.panel({ id = "emission", edge = "bottomleft", order = 10 })
-local VITALS, VITALS_SHOWN, VITALS_SECONDS = "StatsVerticalBox", { [0] = true, [3] = true, [4] = true }, 5
-
--- WHY: the game's own vitals icons stand far taller than the status bars the Hub's fixed reserve fits, so the
--- countdown sat on the radiation icon; the bottom-left reserve follows the vitals box's slot instead.
-local function vitalsTop(slot)
-    local anchors, offsets, alignment = slot:GetAnchors(), slot:GetOffsets(), slot:GetAlignment()
-    if anchors.Minimum.Y ~= 1 or anchors.Maximum.Y ~= 1 then return nil end
-    return offsets.Bottom * alignment.Y - offsets.Top
-end
-
-local function reserveVitals(hud)
-    local screen = Hub.layout.screen and Hub.layout.screen()
-    local view = screen and screen.view
-    local now = os.clock()
-    if view and board.vitalsHeight == view.height and now - (board.vitalsAt or -100) < VITALS_SECONDS then return end
-    board.vitalsHeight, board.vitalsAt = view and view.height, now
-    local share = 0
-    local box = get(hud, VITALS)
-    local slot = valid(box) and get(box, "Slot")
-    if valid(slot) and view and view.height > 0 and VITALS_SHOWN[call(box, "GetVisibility")] then
-        local ok, top = pcall(vitalsTop, slot)
-        if ok and type(top) == "number" and top > 0 then share = top / view.height end
-    end
-    if board.vitals ~= share then
-        board.vitals = share
-        if share > 0 then Hub.layout.reserve("vitals", "bottomleft", share) else Hub.layout.unreserve("vitals") end
-    end
-end
 
 local function notify(text)
     if not settings.base_alerts then return end
@@ -637,7 +609,6 @@ local function stepBoard()
         Base.reset()
         board.world, board.worldHud, board.worldPawn, board.warned = true, hudAddress, pawnAddress, nil
     end
-    reserveVitals(hud)
     local summary = Base.step(T, notify)
     syncMarkers(summary.rows, call(pawn, "K2_GetActorLocation"))
     local left = emissionLeft()
