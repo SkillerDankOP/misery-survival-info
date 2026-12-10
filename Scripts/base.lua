@@ -2,7 +2,7 @@ local Data = require("data")
 
 local Base = {}
 
-local valid, try = Data.valid, Data.try
+local valid, try, call, get = Data.valid, Data.try, Data.call, Data.get
 local SLOT_ID, SLOT_TIME = "ItemID_12_BF71A7764CB5AA9C7414C8B6682828FC", "Time_6_51E1F19A4EC9904979CC80B79F2EEE7B"
 local CELL = {
     occupied = "Occupied_7_0F396F8C4E8A3B8E24C3BF9D4E366AAC", root = "RootIndex_4_31C49987405FF01267287D9E3381FC5E",
@@ -14,62 +14,64 @@ local SCAN_SECONDS, LOW_FUEL, DRAIN_WINDOW, WARMUP_SECONDS, READS_PER_STEP = 3, 
 local state = { devices = {}, scannedAt = -100, startedAt = nil }
 
 function Base.built(owner)
-    local name = try(function() return owner:GetFullName() end) or ""
+    local name = call(owner, "GetFullName") or ""
     return name:find(LEVEL, 1, true) ~= nil and not name:find(GENERATED, 1, true)
 end
 
-local function deviceName(owner)
-    local class = try(function() return owner:GetClass():GetFName():ToString() end) or ""
-    local core = class:match("^BP_(.-)_C$") or class
-    local item = Data.item("BuildPart_" .. core)
-    if item and item.name ~= "" then return item.name end
-    local words = core:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):lower()
-    return (words:gsub("^%l", string.upper))
+local current = { reading = nil, outputs = 0, fuelSlots = 0 }
+
+local function readSlot(_, wrapped)
+    local reading = current.reading
+    local slot = wrapped:get()
+    local id = slot[SLOT_ID]:ToString()
+    if id ~= "None" then
+        reading.active = reading.active + 1
+        local remaining = tonumber(slot[SLOT_TIME]) or 0
+        if not reading.soonest or remaining < reading.soonest then
+            reading.soonest = remaining
+            local recipe = Data.cooking(id)
+            reading.product = recipe and recipe.product or id
+            reading.total = recipe and recipe.time
+        end
+    end
 end
 
+local function readCell(_, wrapped)
+    local reading = current.reading
+    local cell = wrapped:get()
+    if cell[CELL.occupied] and cell[CELL.root] == cell[CELL.index] then
+        local index = cell[CELL.index]
+        if index < current.outputs then reading.ready = reading.ready + 1
+        elseif index < current.outputs + current.fuelSlots then reading.fuel = reading.fuel + 1 end
+    end
+end
+
+local function eachSlot(component) component.CookingSlots:ForEach(readSlot) end
+local function eachCell(component) component.Inventory:ForEach(readCell) end
+local function slotCount(component) return component.CookingSlots:GetArrayNum() end
+
 local function readCook(component)
-    local total = try(function() return component.CookingSlots:GetArrayNum() end) or 0
-    local fuelSlots = try(function() return component.NumberOfFuelSlots end) or 0
-    local cookSlots = try(function() return component.NumberOfCookingSlots end) or 0
+    local counted, count = pcall(slotCount, component)
+    local total = counted and count or 0
+    local fuelSlots = get(component, "NumberOfFuelSlots") or 0
+    local cookSlots = get(component, "NumberOfCookingSlots") or 0
     local outputs = math.max(0, total - fuelSlots - cookSlots)
     local reading = { active = 0, ready = 0, fuel = 0 }
-    pcall(function()
-        component.CookingSlots:ForEach(function(_, wrapped)
-            local slot = wrapped:get()
-            local id = slot[SLOT_ID]:ToString()
-            if id ~= "None" then
-                reading.active = reading.active + 1
-                local remaining = tonumber(slot[SLOT_TIME]) or 0
-                if not reading.soonest or remaining < reading.soonest then
-                    reading.soonest = remaining
-                    local recipe = Data.cooking(id)
-                    reading.product = recipe and recipe.product or id
-                    reading.total = recipe and recipe.time
-                end
-            end
-        end)
-    end)
-    pcall(function()
-        component.Inventory:ForEach(function(_, wrapped)
-            local cell = wrapped:get()
-            if cell[CELL.occupied] and cell[CELL.root] == cell[CELL.index] then
-                local index = cell[CELL.index]
-                if index < outputs then reading.ready = reading.ready + 1
-                elseif index < outputs + fuelSlots then reading.fuel = reading.fuel + 1 end
-            end
-        end)
-    end)
+    current.reading, current.outputs, current.fuelSlots = reading, outputs, fuelSlots
+    pcall(eachSlot, component)
+    pcall(eachCell, component)
+    current.reading = nil
     reading.readAt = os.clock()
-    reading.on = try(function() return component.SwitchedOn end) == true
-    reading.needsFuel = try(function() return component.RequireFuel end) == true
-    reading.crop = try(function() return component.CookingType end) == CROP_TYPE
+    reading.on = get(component, "SwitchedOn") == true
+    reading.needsFuel = get(component, "RequireFuel") == true
+    reading.crop = get(component, "CookingType") == CROP_TYPE
     return reading
 end
 
 local function readPower(device, power)
-    if try(function() return power.IsBattery end) == true then
-        local charge = try(function() return power.BatteryPower end) or 0
-        local maximum = try(function() return power.MaxBatteryPower end) or 0
+    if get(power, "IsBattery") == true then
+        local charge = get(power, "BatteryPower") or 0
+        local maximum = get(power, "MaxBatteryPower") or 0
         if maximum <= 0 then return nil end
         local reading = { battery = true, share = charge / maximum }
         local now = os.clock()
@@ -82,8 +84,8 @@ local function readPower(device, power)
         end
         return reading
     end
-    local required = try(function() return power.RequiredPower end) or 0
-    if required > 0 and try(function() return power.HasRequiredPower end) == false then return { unpowered = true } end
+    local required = get(power, "RequiredPower") or 0
+    if required > 0 and get(power, "HasRequiredPower") == false then return { unpowered = true } end
 end
 
 local function scan()
@@ -94,18 +96,18 @@ local function scan()
         local device = state.devices[key]
         if not device or device.kind ~= kind then
             local className = try(function() return owner:GetClass():GetFName():ToString() end) or ""
-            device = { key = key, kind = kind, owner = owner, name = deviceName(owner), generator = className:find("Generator", 1, true) ~= nil }
+            device = { key = key, kind = kind, owner = owner, name = Data.stationName(owner), generator = className:find("Generator", 1, true) ~= nil }
             state.devices[key] = device
         end
         device.component = component
-        device.spot = try(function() return owner:K2_GetActorLocation() end) or device.spot
+        device.spot = call(owner, "K2_GetActorLocation") or device.spot
     end
     for _, component in ipairs(FindAllOf("BP_CookingComponent_C") or {}) do
-        local owner = valid(component) and try(function() return component:GetOwner() end)
+        local owner = valid(component) and call(component, "GetOwner")
         if valid(owner) and Base.built(owner) then track(owner, "cook", component) end
     end
     for _, power in ipairs(FindAllOf("BP_MasterPowerComponent_C") or {}) do
-        local owner = valid(power) and try(function() return power:GetOwner() end)
+        local owner = valid(power) and call(power, "GetOwner")
         if valid(owner) and Base.built(owner) and not seen[owner:GetAddress()] then track(owner, "power", power) end
     end
     for key in pairs(state.devices) do
@@ -174,6 +176,12 @@ function Base.reset()
     state.devices, state.scannedAt, state.startedAt = {}, -100, nil
 end
 
+local function byAttention(a, b)
+    if (a.attention ~= nil) ~= (b.attention ~= nil) then return a.attention ~= nil end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+end
+
 function Base.step(T, notify)
     local now = os.clock()
     state.startedAt = state.startedAt or now
@@ -213,11 +221,7 @@ function Base.step(T, notify)
             end
         end
     end
-    table.sort(rows, function(a, b)
-        if (a.attention ~= nil) ~= (b.attention ~= nil) then return a.attention ~= nil end
-        if a.name ~= b.name then return a.name < b.name end
-        return a.key < b.key
-    end)
+    table.sort(rows, byAttention)
     return { rows = rows, idle = idle, unpowered = unpowered }
 end
 

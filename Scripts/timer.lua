@@ -3,7 +3,7 @@ local Board = require("board")
 local Timer = {}
 
 local UI = Hub.ui
-local valid = UI.valid
+local valid = require("data").valid
 
 local PASS_THROUGH, LEFT, FONT_SHARE = 3, 0, 0.8
 local TONES = {
@@ -28,11 +28,12 @@ local function build(hud)
             block:SetFont(font)
         end
     end)
-    return { block = block }
+    return Board.styled({ block = block }, found and found.text)
 end
 
 function Timer.show(panel, hud, text, tone)
-    if state.built and (state.hud ~= hud:GetAddress() or not valid(state.built.block)) then Timer.destroy(panel) end
+    local old = state.built
+    if old and (state.hud ~= hud:GetAddress() or not valid(old.block) or Board.restyled(old)) then Timer.destroy(panel) end
     if not state.built then
         state.built = build(hud)
         state.hud = state.built and hud:GetAddress() or nil
