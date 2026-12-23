@@ -176,8 +176,11 @@ function Base.reset()
     state.devices, state.scannedAt, state.startedAt = {}, -100, nil
 end
 
-local function byAttention(a, b)
-    if (a.attention ~= nil) ~= (b.attention ~= nil) then return a.attention ~= nil end
+local URGENCY = { fuel = 1, fertilizer = 2, ready = 3, low = 4, off = 5, burning = 6 }
+
+local function byUrgency(a, b)
+    local first, second = URGENCY[a.attention] or 9, URGENCY[b.attention] or 9
+    if first ~= second then return first < second end
     if a.name ~= b.name then return a.name < b.name end
     return a.key < b.key
 end
@@ -189,7 +192,7 @@ function Base.step(T, notify)
         state.scannedAt = now
         scan()
     end
-    local rows, idle, unpowered = {}, 0, {}
+    local rows, idle, unpowered = {}, {}, {}
     local quiet = now - state.startedAt < WARMUP_SECONDS
     local order = {}
     for key in pairs(state.devices) do order[#order + 1] = key end
@@ -214,14 +217,15 @@ function Base.step(T, notify)
                 elseif text then
                     rows[#rows + 1] = { key = device.key, name = device.name, text = text, attention = attention, spot = device.spot }
                 else
-                    idle = idle + 1
+                    idle[#idle + 1] = device.name
                 end
             else
-                idle = idle + 1
+                idle[#idle + 1] = device.name
             end
         end
     end
-    table.sort(rows, byAttention)
+    table.sort(rows, byUrgency)
+    table.sort(idle)
     return { rows = rows, idle = idle, unpowered = unpowered }
 end
 

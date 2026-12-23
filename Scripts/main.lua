@@ -1,7 +1,5 @@
 local Data = require("data")
 local Base = require("base")
-local Board = require("board")
-local Timer = require("timer")
 local Manual = require("manual")
 
 local TAG = "[MiseryInfo] "
@@ -72,7 +70,7 @@ local T = Hub.translate({
         ["Out of fuel"] = "Нет топлива",
         ["Burning fuel, nothing cooking"] = "Горит впустую",
         ["No power: %s"] = "Нет питания: %s",
-        ["%d idle"] = "без дела: %d",
+        ["Idle: %s"] = "Без дела: %s",
         ["Next emission in %s"] = "Выброс через %s",
         ["Emission in %s"] = "Выброс через %s",
         ["Stoves, planters and generators at your base"] = "Плиты, грядки и генераторы на базе",
@@ -124,13 +122,17 @@ local SLOT = {
 }
 local ITEM_ID = "ID_2_84C2CB8945979246059C568DCD463423"
 local CROP_TYPE = 3
-local SCAN_SECONDS, UPDATE_SECONDS, CREATES_PER_STEP, LABEL_LIFT, LABEL_MAX_HEIGHT, DRAIN_WINDOW = 3, 0.5, 2, 15, 80, 60
+local SCAN_SECONDS, UPDATE_SECONDS, LABEL_LIFT, LABEL_MAX_HEIGHT, DRAIN_WINDOW = 3, 0.5, 15, 80, 60
+local STEP_SECONDS, SIGHT_SECONDS, LOOK_SECONDS, PREPARE_MARGIN = 0.05, 0.1, 0.1, 300
 local DISCOVERY_MARGIN, TRACE_CHANNEL = 1500, 0
 local NO_COLOR = { R = 0, G = 0, B = 0, A = 0 }
 local USED_IN_SHOWN, COMMAND_MS = 4, 500
 local MANUAL_SAMPLES = { "Resource_Scrap", "Resource_Wood", "Resource_Ash", "Food_SeedsTomato", "Food_Tomato", "Food_DeerMeatRaw" }
 
-local state = { sources = {}, scannedAt = -100, updatedAt = -100, labels = {}, drain = {}, tooltips = {} }
+local state = {
+    sources = {}, scannedAt = -100, updatedAt = -100, labels = {}, drain = {}, tooltips = {},
+    order = {}, queue = {}, cursor = 0, lookedAt = -100, looked = nil,
+}
 
 local playerInventory = Hub.player
 
@@ -145,8 +147,11 @@ local function menuOpen()
     return player ~= nil and get(player, "InventoryOpen") == true
 end
 
+local plates = { list = {}, at = -100 }
+
 local function lookTarget()
-    for _, plate in ipairs(FindAllOf("BP_ItemName_C") or {}) do
+    if os.clock() - plates.at >= SCAN_SECONDS then plates.at, plates.list = os.clock(), FindAllOf("BP_ItemName_C") or {} end
+    for _, plate in ipairs(plates.list) do
         if valid(plate) and call(plate, "IsVisible") == true then
             local actor = get(plate, "LastActor")
             if valid(actor) then return actor:GetAddress() end
@@ -354,10 +359,40 @@ end
 
 local function resetWorld()
     clearLabels()
-    state.sources, state.scannedAt, state.drain = {}, -100, {}
+    plates.list, plates.at = {}, -100
+    state.sources, state.scannedAt, state.drain, state.order, state.queue = {}, -100, {}, {}, {}
 end
 
-local function stepLabels()
+local function within(spot, here, reach)
+    return (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
+end
+
+local function stepSight(here, reach, all)
+    if os.clock() - state.lookedAt >= LOOK_SECONDS then state.lookedAt, state.looked = os.clock(), lookTarget() end
+    local waiting = table.remove(state.queue)
+    if waiting and valid(waiting.source.owner) and not state.labels[waiting.key] then
+        local label = createLabel(waiting.source.owner)
+        if label then
+            state.labels[waiting.key] = label
+            state.order[#state.order + 1] = waiting
+            setLabel(label, waiting.text)
+            show(label, false)
+        end
+    end
+    local order = state.order
+    if #order == 0 then return end
+    local camera, pawn = cameraLocation()
+    for _ = 1, all and #order or math.ceil(#order * STEP_SECONDS / SIGHT_SECONDS) do
+        state.cursor = state.cursor % #order + 1
+        local entry = order[state.cursor]
+        local label, owner = labelLive(entry.key), entry.source.owner
+        if label and valid(owner) then
+            show(label, within(entry.source.spot, here, reach) and entry.key ~= state.looked and canSee(owner, label, camera, pawn))
+        end
+    end
+end
+
+local function stepLabels(all)
     if not settings.labels then
         if next(state.labels) then clearLabels() end
         return
@@ -376,36 +411,30 @@ local function stepLabels()
         end
         return
     end
-    local scanDue = os.clock() - state.scannedAt > SCAN_SECONDS
-    if not scanDue and os.clock() - state.updatedAt < UPDATE_SECONDS then return end
     local here = pawnLocation()
     if not here then return end
     local reach = settings.label_distance * 100
-    if scanDue then
+    if os.clock() - state.scannedAt > SCAN_SECONDS then
         state.sources, state.scannedAt = collect(here, reach + DISCOVERY_MARGIN), os.clock()
+        if not all then return end
     end
-    if os.clock() - state.updatedAt < UPDATE_SECONDS then return end
+    if os.clock() - state.updatedAt < UPDATE_SECONDS then
+        stepSight(here, reach, all)
+        return
+    end
     state.updatedAt = os.clock()
-    local looked, created, seen = lookTarget(), 0, {}
-    local camera, pawn = cameraLocation()
+    local seen = {}
+    state.order, state.queue = {}, {}
     for _, source in ipairs(state.sources) do
-        local spot = source.spot
-        local near = (spot.X - here.X) ^ 2 + (spot.Y - here.Y) ^ 2 + (spot.Z - here.Z) ^ 2 <= reach * reach
-        if near and valid(source.owner) and valid(source.component) then
+        if within(source.spot, here, reach + PREPARE_MARGIN) and valid(source.owner) and valid(source.component) then
             local key = source.owner:GetAddress()
-            local text = source.read(source)
+            local text = not seen[key] and source.read(source)
             if text then
                 seen[key] = true
                 local label = labelLive(key)
-                if not label and created < CREATES_PER_STEP then
-                    label = createLabel(source.owner)
-                    created = created + 1
-                    state.labels[key] = label
-                end
-                if label then
-                    setLabel(label, text)
-                    show(label, key ~= looked and canSee(source.owner, label, camera, pawn))
-                end
+                local list = label and state.order or state.queue
+                list[#list + 1] = { key = key, source = source, text = text }
+                if label then setLabel(label, text) end
             end
         end
     end
@@ -415,6 +444,7 @@ local function stepLabels()
             state.labels[key] = nil
         end
     end
+    if all then stepSight(here, reach, true) end
 end
 
 local function tooltipLines(id)
@@ -473,12 +503,12 @@ local MARKER_COLOR = { R = 0.95, G = 0.72, B = 0.3, A = 1 }
 local BOARD_MS, EMISSION_WARN, EMISSION_SHOW, MARKER_SPREAD, BASE_REACH = 1000, 120, 3600, 400, 6000
 local TIMER_SOON, TIMER_ATTENTION, TIMER_DANGER = 600, 300, 60
 local board = { markers = {}, last = nil }
-local boardPanel = Hub.layout.panel({
+local boardPanel = Hub.view.panel({
     id = "board", title = T("Base board"), edge = "right", order = 20, avoidContainers = true,
     settings = settings, modeKey = "board", toggleKey = "boardKey", cycle = { "hud", "always", "inventory", "off" },
     labels = { hud = T("On screen"), inventory = T("With the inventory"), always = T("Always"), off = T("Off") },
 })
-local timerPanel = Hub.layout.panel({ id = "emission", edge = "bottomleft", order = 10 })
+local timerPanel = Hub.view.panel({ id = "emission", edge = "bottomleft", order = 10, frame = false, step = "heading" })
 
 local function notify(text)
     if not settings.base_alerts then return end
@@ -486,21 +516,9 @@ local function notify(text)
     log("alert " .. text)
 end
 
-local function globalManager()
-    if valid(board.manager) then return board.manager end
-    for _, manager in ipairs(FindAllOf("BP_GlobalManager_C") or {}) do
-        if valid(manager) and not (try(function() return manager:GetFullName() end) or "Default__"):find("Default__", 1, true) then
-            board.manager = manager
-            return manager
-        end
-    end
-end
-
 local function emissionLeft()
-    local manager = globalManager()
-    if not manager or get(manager, "FreezeTimer?") == true then return nil end
-    local left = get(manager, "TimeUntilEmmision")
-    if type(left) == "number" and left > 0 then return left end
+    local world = Hub.world()
+    return world and world.emission
 end
 
 local REASONS = { fuel = "Needs fuel", fertilizer = "Needs fertilizer", ready = "Ready", off = "Off", burning = "Burning fuel" }
@@ -554,14 +572,32 @@ local function syncMarkers(rows, here)
     end
 end
 
+local STOPPED = { fuel = true, fertilizer = true }
+
+local function nameList(devices)
+    local names, counts = {}, {}
+    for _, name in ipairs(devices) do
+        if not counts[name] then names[#names + 1] = name end
+        counts[name] = (counts[name] or 0) + 1
+    end
+    local shown = {}
+    for index = 1, math.min(#names, USED_IN_SHOWN) do
+        local name = names[index]
+        shown[index] = counts[name] > 1 and string.format("%s (%d)", name, counts[name]) or name
+    end
+    local text = table.concat(shown, ", ")
+    return #names > USED_IN_SHOWN and T("%s and %d more", text, #names - USED_IN_SHOWN) or text
+end
+
 local function boardLines(summary, left)
     local lines = {}
     if left and left <= EMISSION_SHOW then
-        lines[#lines + 1] = { text = T("Next emission in %s", Data.duration(left)), tone = left <= EMISSION_WARN and "attention" or "dim" }
+        lines[#lines + 1] = { text = T("Next emission in %s", Data.duration(left)), tone = left <= EMISSION_WARN and "warning" or "dim" }
     end
+    if #summary.unpowered > 0 then lines[#lines + 1] = { text = T("No power: %s", nameList(summary.unpowered)), tone = "danger" } end
     local grouped = {}
     for _, row in ipairs(summary.rows) do
-        local tone = row.attention and "attention" or "normal"
+        local tone = STOPPED[row.attention] and "danger" or row.attention and "warning" or "text"
         local key = row.name .. "\n" .. row.text .. "\n" .. tone
         local line = grouped[key]
         if line then
@@ -577,15 +613,8 @@ local function boardLines(summary, left)
             line.text = (line.count > 1 and string.format("%s (%d)", line.name, line.count) or line.name) .. ": " .. line.body
         end
     end
-    if #summary.unpowered > 0 then
-        local names = {}
-        for index = 1, math.min(#summary.unpowered, USED_IN_SHOWN) do names[#names + 1] = summary.unpowered[index] end
-        local text = table.concat(names, ", ")
-        if #summary.unpowered > USED_IN_SHOWN then text = T("%s and %d more", text, #summary.unpowered - USED_IN_SHOWN) end
-        lines[#lines + 1] = { text = T("No power: %s", text), tone = "attention" }
-    end
-    if summary.idle > 0 then lines[#lines + 1] = { text = T("%d idle", summary.idle), tone = "dim" } end
-    if #lines > 0 then table.insert(lines, 1, { text = T("Base"), tone = "title" }) end
+    if #summary.idle > 0 then lines[#lines + 1] = { text = T("Idle: %s", nameList(summary.idle)), tone = "dim" } end
+    if #lines > 0 then table.insert(lines, 1, { text = T("Base"), tone = "heading", step = "heading" }) end
     return lines
 end
 
@@ -596,16 +625,12 @@ local function stepBoard()
     if not valid(pawn) or not valid(hud) then
         if board.world then
             board.world, board.worldHud, board.worldPawn = nil, nil, nil
-            Board.destroy(boardPanel)
-            Timer.destroy(timerPanel)
             Base.reset()
         end
         return
     end
     local hudAddress, pawnAddress = hud:GetAddress(), pawn:GetAddress()
     if not board.world or board.worldHud ~= hudAddress or board.worldPawn ~= pawnAddress then
-        Board.destroy(boardPanel)
-        Timer.destroy(timerPanel)
         Base.reset()
         board.world, board.worldHud, board.worldPawn, board.warned = true, hudAddress, pawnAddress, nil
     end
@@ -622,20 +647,22 @@ local function stepBoard()
     end
     board.last = left
     local timerMode = settings.emission_timer
-    local lines = boardPanel.allowed() and boardLines(summary, timerMode == "off" and left or nil) or {}
-    board.lines = lines
-    Board.show(boardPanel, hud, lines)
-    if left and timerMode ~= "off" and (timerMode == "always" or left <= TIMER_SOON) then
-        local tone = left <= TIMER_DANGER and "danger" or (left <= TIMER_ATTENTION and "attention" or "normal")
-        Timer.show(timerPanel, hud, T("Emission in %s", Data.duration(left)), tone)
+    if settings.board ~= "off" then
+        board.lines = boardLines(summary, timerMode == "off" and left or nil)
+        boardPanel.show(board.lines)
     else
-        Timer.hide(timerPanel)
+        board.lines = {}
+        boardPanel.hide()
+    end
+    if left and timerMode ~= "off" and (timerMode == "always" or left <= TIMER_SOON) then
+        local tone = left <= TIMER_DANGER and "danger" or (left <= TIMER_ATTENTION and "warning" or "text")
+        timerPanel.show({ { text = T("Emission in %s", Data.duration(left)), tone = tone } })
+    else
+        timerPanel.hide()
     end
 end
 
 local function clearBoard()
-    Board.destroy(boardPanel)
-    Timer.destroy(timerPanel)
     local map = Hub.shared and Hub.shared("MiseryMap")
     for key in pairs(board.markers) do
         if map and map.removeMarker then pcall(map.removeMarker, key) end
@@ -653,7 +680,7 @@ if Hub.share then
             local manual = {}
             for _, id in ipairs(MANUAL_SAMPLES) do manual[id] = tooltipLines(id) end
             return {
-                devices = Base.count(), lines = texts, board = Board.debug(boardPanel), timer = Timer.debug(timerPanel), markers = markers,
+                devices = Base.count(), lines = texts, board = boardPanel.debug(), timer = timerPanel.debug(), markers = markers,
                 emission = emissionLeft(), layout = Hub.layout.debug and Hub.layout.debug(), manual = manual, manualMs = state.manualMs,
                 page = Manual.debug(),
             }
@@ -693,6 +720,12 @@ LoopInGameThreadWithDelay(BOARD_MS, boardLoop)
 LoopInGameThreadWithDelay(TOOLTIP_POLL_MS, function() pcall(pollTooltips) end)
 
 Manual.setup(T)
+Hub.layout.onScreen(function()
+    if Manual.isOpen() then Manual.refresh() end
+    if not state.warm then return end
+    state.updatedAt = -100
+    stepLabels(true)
+end)
 settings.onPress("manualKey", function() Manual.ask() end)
 Hub.actions.item({
     id = "manual", label = T("FIELD MANUAL"),
@@ -720,8 +753,13 @@ LoopInGameThreadWithDelay(COMMAND_MS, function()
         log("unknown command: " .. command)
     end
 end)
-LoopInGameThreadAfterFrames(10, function()
-    if not Data.warm(ITEMS_PER_STEP) then return end
+LoopInGameThreadAfterFrames(2, function()
+    if not state.warm then
+        state.warm = Data.warm(ITEMS_PER_STEP)
+        return
+    end
+    if os.clock() - (state.steppedAt or -100) < STEP_SECONDS then return end
+    state.steppedAt = os.clock()
     local ok, problem = pcall(stepLabels)
     if not ok and not state.labelReported then
         state.labelReported = true
@@ -732,7 +770,7 @@ if Hub.events then Hub.events.on("load", resetWorld) end
 Hub.onUnload(function()
     clearLabels()
     clearBoard()
-    Manual.destroy()
+    Manual.close()
     for _, record in pairs(state.tooltips) do
         if valid(record.block) then pcall(function() record.block:SetText(FText(record.base)) end) end
     end

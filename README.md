@@ -1,12 +1,12 @@
-![](media/banner-772cd209ca.png)
-![](media/badges-en-669591c7a9.png)
+![](media/banner-a4d00e98ce.png)
+![](media/badges-en-d91f55a84a.png)
 
 Know what your base needs without walking around it: a board of every stove, planter and generator, alerts when something is ready or runs dry, and more out of item tooltips.
 
 > **Still in active development.** These mods are new, so bugs can slip through. If something breaks, a comment saying what happened (with your UE4SS.log, see the [troubleshooting guide](https://github.com/SkillerDankOP/misery-mod-hub/blob/main/docs/troubleshooting.md)) helps most. Replies can take a little while, thanks for your patience.
 
 ## Features
-- **Base board**: every stove, smelter, planter, generator and battery you built, on one list on screen while you play. It steps aside when you open the inventory, and one key switches it between On screen, With the inventory, Always and Off.
+- **Base board**: every stove, smelter, planter, generator and battery you built, on one list on screen while you play, the most urgent first. It steps aside when you open the inventory, and one key switches it between On screen, With the inventory, Always and Off.
 ![](media/board.gif)
 - **Alerts**: "Mangal: Cooked meat ready", "Generator: Out of fuel" or "Large Crop: Needs fertilizer" pop up wherever you are.
 - **On the map**: while you are at your base, devices that need you show on the [Map and Compass: Large Map, Mini-map, Markers](https://steamcommunity.com/sharedfiles/filedetails/?id=3847362725) compass and mini-map.
@@ -33,6 +33,7 @@ Know what your base needs without walking around it: a board of every stove, pla
 - [Quick Use Wheel: Food, Drinks and Meds on a Key](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765178)
 - [Survival Tuning: Needs Drain, Stack Size and Weapon Sway Sliders](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765196)
 - [Zone Director: Distress Signals, Hunting Packs, Storm Fronts and Guarded Stashes](https://steamcommunity.com/sharedfiles/filedetails/?id=3853765212)
+- [Ambience: Horror Sounds for Night, Storms, Bunkers and Emissions](https://steamcommunity.com/sharedfiles/filedetails/?id=3861469394)
 
 ## Source and issues
 [github.com/SkillerDankOP/misery-survival-info](https://github.com/SkillerDankOP/misery-survival-info)

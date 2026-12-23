@@ -1,5 +1,4 @@
 local Data = require("data")
-local Board = require("board")
 
 local Manual = {}
 
@@ -12,11 +11,11 @@ local KINDS = {
 local PAGE_RECIPES, SEARCH_LIMIT, REOPEN_MS = 30, 10, 150
 
 local T = function(text, ...) return select("#", ...) > 0 and string.format(text, ...) or text end
-local state = { id = nil, inventory = nil, panel = nil, board = Board.new() }
+local state = { id = nil, inventory = nil, panel = nil }
 
 function Manual.setup(translate)
     T = translate
-    state.panel = Hub.layout.panel({ id = "manual", title = T("Field manual"), edge = "left", order = 5 })
+    state.panel = Hub.view.panel({ id = "manual", title = T("Field manual"), edge = "left", order = 5 })
 end
 
 local function shortList(names, shown)
@@ -93,13 +92,13 @@ end
 function Manual.page(id)
     local item = Data.item(id)
     if not item then return {} end
-    local lines = { { text = item.name, tone = "title" } }
-    if item.fuel > 0 and Data.isFuel(id) then lines[#lines + 1] = { text = T("Burns for %s", Data.duration(item.fuel)), tone = "normal" } end
-    for _, text in ipairs(facts(id, math.huge)) do lines[#lines + 1] = { text = text, tone = "normal" } end
+    local lines = { { text = item.name, tone = "heading", step = "heading" } }
+    if item.fuel > 0 and Data.isFuel(id) then lines[#lines + 1] = T("Burns for %s", Data.duration(item.fuel)) end
+    for _, text in ipairs(facts(id, math.huge)) do lines[#lines + 1] = text end
     local recipes = Data.recipes(id)
     if #recipes > 0 then
-        lines[#lines + 1] = { text = T("Recipes (%d):", #recipes), tone = "attention" }
-        for index = 1, math.min(#recipes, PAGE_RECIPES) do lines[#lines + 1] = { text = recipeLabel(recipes[index]), tone = "normal" } end
+        lines[#lines + 1] = { text = T("Recipes (%d):", #recipes), tone = "heading" }
+        for index = 1, math.min(#recipes, PAGE_RECIPES) do lines[#lines + 1] = recipeLabel(recipes[index]) end
         if #recipes > PAGE_RECIPES then lines[#lines + 1] = { text = T("and %d more", #recipes - PAGE_RECIPES), tone = "dim" } end
     end
     if #lines == 1 then lines[#lines + 1] = { text = T("No recipes, cooking or fuel use"), tone = "dim" } end
@@ -118,7 +117,7 @@ function Manual.refresh()
         Manual.close()
         return
     end
-    state.board.show(state.panel, hud, Manual.page(state.id))
+    state.panel.show(Manual.page(state.id))
 end
 
 function Manual.open(id)
@@ -130,12 +129,7 @@ end
 
 function Manual.close()
     state.id = nil
-    if state.panel then state.panel.show(false) end
-end
-
-function Manual.destroy()
-    state.id = nil
-    state.board.destroy(state.panel)
+    if state.panel then state.panel.hide() end
 end
 
 function Manual.isOpen()
@@ -186,7 +180,7 @@ function Manual.ask()
 end
 
 function Manual.debug()
-    return { open = state.id, modal = Hub.modal.isOpen(), page = state.board.debug(state.panel) }
+    return { open = state.id, modal = Hub.modal.isOpen(), page = state.panel and state.panel.debug() }
 end
 
 return Manual
