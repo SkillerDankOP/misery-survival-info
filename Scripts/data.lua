@@ -22,8 +22,6 @@ Data.Key = Key
 local RECIPES = "/Game/SurvivalGameKitV2/Blueprints/Items/MasterLists/MasterCraftingRecipeList.MasterCraftingRecipeList"
 local COOKING = "/Game/SurvivalGameKitV2/Blueprints/Items/MasterLists/MasterCookingList.MasterCookingList"
 
--- WHY: a closure per call (try(function() ... end)) was most of MiseryInfo's share of the garbage all Hub mods
--- collect; valid, call and get pcall fixed functions instead, which allocates nothing.
 local function isValid(object) return object:IsValid() end
 
 function Data.valid(object)
