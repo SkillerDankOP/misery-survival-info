@@ -22,13 +22,7 @@ Data.Key = Key
 local RECIPES = "/Game/SurvivalGameKitV2/Blueprints/Items/MasterLists/MasterCraftingRecipeList.MasterCraftingRecipeList"
 local COOKING = "/Game/SurvivalGameKitV2/Blueprints/Items/MasterLists/MasterCookingList.MasterCookingList"
 
-local function isValid(object) return object:IsValid() end
-
-function Data.valid(object)
-    if object == nil then return false end
-    local ok, result = pcall(isValid, object)
-    return ok and result == true
-end
+Data.valid = Hub.ui.valid
 local valid = Data.valid
 
 function Data.try(fn)
